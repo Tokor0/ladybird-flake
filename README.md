@@ -46,29 +46,31 @@ Supported systems: `x86_64-linux`, `aarch64-linux`.
 ### Binary cache
 
 Every build CI does (each release bump, and every push to `main` that changes
-`flake.nix`, `flake.lock` or `package.nix`) is pushed to a
-[Cachix](https://cachix.org) cache, so users download Ladybird instead of
-compiling it. To set it up once:
+`flake.nix`, `flake.lock` or `package.nix`) is pushed to the Cachix cache
+`tokoro.cachix.org`, so you can download Ladybird instead of compiling it.
 
-1. Create a cache on cachix.org (free for public caches) and a write token for it.
-2. In the repository: add the variable `CACHIX_NAME` (the cache name) and the
-   secret `CACHIX_AUTH_TOKEN`.
-3. Tell users to trust it, e.g. on NixOS:
+- **`nix run` / `nix build` / `nix profile install` on this flake:** the flake's
+  `nixConfig` offers the cache; answer yes when Nix asks (or pass
+  `--accept-flake-config`). This only takes effect if your user is in
+  `trusted-users`; otherwise use the NixOS settings below.
+- **As an input of your own flake / NixOS config:** `nixConfig` of inputs is
+  ignored, so add the cache yourself:
 
-   ```nix
-   nix.settings = {
-     substituters = [ "https://<name>.cachix.org" ];
-     trusted-public-keys = [ "<name>.cachix.org-1:<key shown on cachix.org>" ];
-   };
-   ```
+  ```nix
+  nix.settings = {
+    extra-substituters = [ "https://tokoro.cachix.org" ];
+    extra-trusted-public-keys = [ "tokoro.cachix.org-1:ELJbO4Qp3QtnUmo2TcIKf3bhkF4vzy5OXl2vCOkUK2k=" ];
+  };
+  ```
 
-   or with `cachix use <name>`.
+  or run `cachix use tokoro`.
 
-The cache only helps users whose nixpkgs matches this flake's lock, so consume
-the package without `inputs.nixpkgs.follows`. The overlay builds against your own
+The cache only helps if your nixpkgs matches this flake's lock, so use the
+package without `inputs.nixpkgs.follows`. The overlay builds against your own
 nixpkgs and therefore usually compiles locally.
 
-Without `CACHIX_NAME` set, CI still builds everything, it just doesn't cache it.
+CI pushes using the repository variable `CACHIX_NAME` and the secret
+`CACHIX_AUTH_TOKEN`; without them it still builds everything, just uncached.
 
 ### Repository settings
 

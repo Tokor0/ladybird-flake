@@ -1,6 +1,15 @@
 {
   description = "Ladybird browser, tracking the latest upstream alpha release";
 
+  # Prebuilt binaries from CI. Nix asks before using these unless the user
+  # is trusted or accept-flake-config is set.
+  nixConfig = {
+    extra-substituters = [ "https://tokoro.cachix.org" ];
+    extra-trusted-public-keys = [
+      "tokoro.cachix.org-1:ELJbO4Qp3QtnUmo2TcIKf3bhkF4vzy5OXl2vCOkUK2k="
+    ];
+  };
+
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-parts.url = "github:hercules-ci/flake-parts";
