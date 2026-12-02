@@ -1,0 +1,99 @@
+name: Update Ladybird
+
+on:
+  schedule:
+    - cron: "17 4 * * *" # daily
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to switch to (default: latest release)"
+        required: false
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: update-ladybird
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.update.outputs.tag }}
+      changed: ${{ steps.update.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+      - name: Update flake input
+        id: update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          tag=$(./scripts/update-ladybird.sh ${INPUT_TAG:+"$INPUT_TAG"})
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if git diff --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git diff
+          fi
+      - name: Evaluate
+        if: steps.update.outputs.changed == 'true'
+        run: nix flake check --no-build
+      - uses: actions/upload-artifact@v4
+        if: steps.update.outputs.changed == 'true'
+        with:
+          name: updated-flake
+          path: |
+            flake.nix
+            flake.lock
+
+  build:
+    needs: check
+    if: needs.check.outputs.changed == 'true'
+    uses: ./.github/workflows/build.yml
+    with:
+      flake-artifact: updated-flake
+    secrets: inherit
+
+  commit:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: updated-flake
+      - name: Commit and push
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add flake.nix flake.lock
+          git commit -m "ladybird: update to $TAG"
+          git push
+
+  report-failure:
+    needs: [check, build]
+    if: failure()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Open an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.check.outputs.tag }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Automatic update to Ladybird ${TAG:-(unknown)} failed"
+          if gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number' | grep -q .; then
+            echo "issue already open"
+            exit 0
+          fi
+          gh issue create --title "$title" --body "The update workflow failed: $RUN_URL
+
+          Reproduce locally with \`./scripts/update-ladybird.sh ${TAG} && nix build -L .#ladybird\`."

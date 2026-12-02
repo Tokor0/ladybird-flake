@@ -1,0 +1,14 @@
+name: Check
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+      - run: nix flake check --no-build
+      - run: nix fmt -- --check flake.nix package.nix
