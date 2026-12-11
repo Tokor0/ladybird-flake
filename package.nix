@@ -40,6 +40,7 @@
   mimalloc,
   openssl,
   perl,
+  pipewire, # CameraServer
   python3,
   qt6Packages,
   woff2,
@@ -53,6 +54,8 @@
   simdutf,
   skia,
   libtommath,
+  libva,
+  libyuv,
   sdl3,
   icu78,
   simdjson,
@@ -178,6 +181,11 @@ stdenv.mkDerivation (finalAttrs: {
     substituteInPlace Libraries/LibGfx/GBMAllocation.cpp \
       --replace-fail 'dlopen("libgbm.so.1"' 'dlopen("${lib.getLib libgbm}/lib/libgbm.so.1"'
 
+    # Same for libva, used for VA-API video decoding (only its headers are built against).
+    substituteInPlace Libraries/LibMediaCodecs/VAAPI/VAAPIDisplay.cpp \
+      --replace-fail 'dlopen("libva-drm.so.2"' 'dlopen("${lib.getLib libva}/lib/libva-drm.so.2"' \
+      --replace-fail 'dlopen("libva.so.2"' 'dlopen("${lib.getLib libva}/lib/libva.so.2"'
+
     # Accept whichever ICU 78.x nixpkgs ships.
     perl -0pi -e \
       's/find_package\(ICU 78\.[0-9]+ EXACT REQUIRED COMPONENTS data i18n uc\)/find_package(ICU ${icu78.version} EXACT REQUIRED COMPONENTS data i18n uc)/ or die "ICU dependency not found\n"' \
@@ -229,6 +237,8 @@ stdenv.mkDerivation (finalAttrs: {
     libpng
     libpsl
     libtommath
+    libva
+    libyuv
     libxml2
     libedit
     libwebp
@@ -244,6 +254,7 @@ stdenv.mkDerivation (finalAttrs: {
       };
     })
     openssl
+    pipewire # CameraServer
     qt6Packages.qtbase
     qt6Packages.qtpositioning
     qt6Packages.qtwayland
