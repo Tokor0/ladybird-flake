@@ -40,6 +40,7 @@
   mimalloc,
   openssl,
   perl,
+  pipewire, # CameraServer
   python3,
   qt6Packages,
   woff2,
@@ -54,6 +55,7 @@
   skia,
   libtommath,
   libva,
+  libyuv,
   sdl3,
   icu78,
   simdjson,
@@ -236,6 +238,7 @@ stdenv.mkDerivation (finalAttrs: {
     libpsl
     libtommath
     libva
+    libyuv
     libxml2
     libedit
     libwebp
@@ -251,6 +254,7 @@ stdenv.mkDerivation (finalAttrs: {
       };
     })
     openssl
+    pipewire # CameraServer
     qt6Packages.qtbase
     qt6Packages.qtpositioning
     qt6Packages.qtwayland
