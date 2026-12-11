@@ -65,7 +65,7 @@
               ''
                 export HOME=$TMPDIR XDG_RUNTIME_DIR=$TMPDIR
                 echo '<!doctype html><p id=x></p><script>x.textContent = "rendered by " + "ladybird"</script>' > page.html
-                timeout 60 Ladybird --headless=text "file://$PWD/page.html" > out.txt 2> err.txt || true
+                timeout 60 ladybird --headless=text "file://$PWD/page.html" > out.txt 2> err.txt || true
                 cat out.txt; tail -n 30 err.txt
                 if grep -qE "crashed|Runtime error" err.txt; then echo "a helper process failed"; exit 1; fi
                 grep -q "rendered by ladybird" out.txt
@@ -74,7 +74,7 @@
 
           apps.default = {
             type = "app";
-            program = "${self'.packages.ladybird}/bin/Ladybird";
+            program = pkgs.lib.getExe self'.packages.ladybird;
             meta.description = "Run the Ladybird browser";
           };
 

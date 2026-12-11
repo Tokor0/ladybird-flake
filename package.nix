@@ -295,6 +295,16 @@ stdenv.mkDerivation (finalAttrs: {
     (lib.cmakeFeature "CMAKE_INSTALL_LIBEXECDIR" "libexec")
   ];
 
+  # Newer releases name the browser executable `ladybird` instead of
+  # `Ladybird`. Provide both names whichever one this release installs.
+  postInstall = ''
+    if [ -e $out/bin/ladybird ] && [ ! -e $out/bin/Ladybird ]; then
+      ln -s ladybird $out/bin/Ladybird
+    elif [ -e $out/bin/Ladybird ] && [ ! -e $out/bin/ladybird ]; then
+      ln -s Ladybird $out/bin/ladybird
+    fi
+  '';
+
   # ld: [...]/OESVertexArrayObject.cpp.o: undefined reference to symbol 'glIsVertexArrayOES'
   # https://github.com/LadybirdBrowser/ladybird/issues/371#issuecomment-2616415434
   env.NIX_LDFLAGS = "-lGL -lfontconfig";
@@ -312,6 +322,6 @@ stdenv.mkDerivation (finalAttrs: {
       "x86_64-linux"
       "aarch64-linux"
     ];
-    mainProgram = "Ladybird";
+    mainProgram = "ladybird";
   };
 })
