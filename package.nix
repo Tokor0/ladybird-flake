@@ -181,10 +181,13 @@ stdenv.mkDerivation (finalAttrs: {
     substituteInPlace Libraries/LibGfx/GBMAllocation.cpp \
       --replace-fail 'dlopen("libgbm.so.1"' 'dlopen("${lib.getLib libgbm}/lib/libgbm.so.1"'
 
-    # Same for libva, used for VA-API video decoding (only its headers are built against).
-    substituteInPlace Libraries/LibMediaCodecs/VAAPI/VAAPIDisplay.cpp \
-      --replace-fail 'dlopen("libva-drm.so.2"' 'dlopen("${lib.getLib libva}/lib/libva-drm.so.2"' \
-      --replace-fail 'dlopen("libva.so.2"' 'dlopen("${lib.getLib libva}/lib/libva.so.2"'
+    # Same for libva, used for VA-API video decoding (only its headers are built
+    # against). Releases before 2026.49.0 have no VA-API support.
+    if [ -e Libraries/LibMediaCodecs/VAAPI/VAAPIDisplay.cpp ]; then
+      substituteInPlace Libraries/LibMediaCodecs/VAAPI/VAAPIDisplay.cpp \
+        --replace-fail 'dlopen("libva-drm.so.2"' 'dlopen("${lib.getLib libva}/lib/libva-drm.so.2"' \
+        --replace-fail 'dlopen("libva.so.2"' 'dlopen("${lib.getLib libva}/lib/libva.so.2"'
+    fi
 
     # Accept whichever ICU 78.x nixpkgs ships.
     perl -0pi -e \
