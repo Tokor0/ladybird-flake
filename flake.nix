@@ -18,7 +18,7 @@
     # Pinned to a release tag. Bumped by .github/workflows/update.yml;
     # the tag also becomes the package version (read back from flake.lock).
     ladybird = {
-      url = "github:LadybirdBrowser/ladybird/2026.50.2";
+      url = "github:LadybirdBrowser/ladybird/2026.51.0";
       flake = false;
     };
   };
