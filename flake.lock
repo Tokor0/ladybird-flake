@@ -23,16 +23,16 @@
     "ladybird": {
       "flake": false,
       "locked": {
-        "lastModified": 1797481548,
-        "narHash": "sha256-q4/eQLK9EBFiKz/Mb30MgyXl2aONuxG7XqCVEZZBiFI=",
+        "lastModified": 1797619072,
+        "narHash": "sha256-597nCpUy3g89wGCPRqIfcMHlD60NH3PJ961DbIUS0h4=",
         "owner": "LadybirdBrowser",
         "repo": "ladybird",
-        "rev": "e73588885f7352287e4211c1596f8a8283cd9472",
+        "rev": "6ba5e96cb7fbc75ae4035f74a63fa1b402059fb9",
         "type": "github"
       },
       "original": {
         "owner": "LadybirdBrowser",
-        "ref": "2026.51.1",
+        "ref": "2026.51.2",
         "repo": "ladybird",
         "type": "github"
       }
