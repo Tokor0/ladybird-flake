@@ -150,6 +150,17 @@ let
       };
     }) (lib.filter (e: lib.versions.major (lib.elemAt e 1) != ffmpegMajor) entries);
 
+  # Since 2026.52.0 Ladybird calls mi_thread_reseed_heaps(), which upstream adds
+  # to mimalloc with a patch (its Flatpak build applies it too). Copied out of
+  # the source tree, so that mimalloc only rebuilds when the patch changes.
+  mimallocReseedPatch =
+    let
+      path = "${src}/Meta/CMake/vcpkg/overlay-ports/mimalloc/reseed-heaps.diff";
+    in
+    lib.optional (builtins.pathExists path) (
+      builtins.toFile "mimalloc-reseed-heaps.diff" (builtins.readFile path)
+    );
+
   # Since 2026.52.0 Ladybird bundles Noto's color emoji font, which upstream
   # downloads at configure time from the revision and with the SHA-256s that
   # noto_emoji.cmake pins. Older releases do not have the file.
@@ -285,7 +296,7 @@ stdenv.mkDerivation (finalAttrs: {
     libedit
     libwebp
     llvm-libc
-    (mimalloc.overrideAttrs {
+    (mimalloc.overrideAttrs (prev: {
       # Ladybird uses heap APIs removed in mimalloc 3.
       version = "2.2.7";
       src = fetchFromGitHub {
@@ -294,7 +305,8 @@ stdenv.mkDerivation (finalAttrs: {
         tag = "v2.2.7";
         hash = "sha256-z9qMOTcGkURblZChXDGfQ58hrql52lG6EE1NQmxxuj0=";
       };
-    })
+      patches = (prev.patches or [ ]) ++ mimallocReseedPatch;
+    }))
     openssl
     pipewire # CameraServer
     qt6Packages.qtbase
