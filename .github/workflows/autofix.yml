@@ -96,6 +96,7 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: ./scripts/update-ladybird.sh "$TAG"
       - name: Repair the package
+        id: claude
         uses: anthropics/claude-code-action@v1
         # Below the job's limit, so that a partial result still gets reported.
         timeout-minutes: 320
@@ -144,6 +145,26 @@ jobs:
             Finally write `autofix-summary.md` in the repository root, for the pull request: the
             cause, the change, and exactly what you ran and whether it passed. If you could not
             fix it, say so there and explain what is left. Do not use @mentions.
+      # The action hides Claude's output. Printed here, secrets get masked.
+      - name: Show what Claude did
+        if: ${{ !cancelled() && steps.claude.outputs.execution_file != '' }}
+        env:
+          LOG: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          jq -r '
+            def cut(n): if length > n then .[:n] + " [...]" else . end;
+            .[]
+            | if .type == "assistant" then
+                .message.content[]
+                | if .type == "text" then "\nCLAUDE: " + .text
+                  elif .type == "tool_use" then "\n> " + .name + " " + (.input | tostring | cut(1500))
+                  else empty end
+              elif .type == "user" then
+                .message.content | arrays | .[] | select(.type == "tool_result")
+                | "  = " + (.content | if type == "string" then . else tostring end | cut(500))
+              elif .type == "result" then
+                "\nRESULT: \(.subtype), \(.num_turns) turns, \(.duration_ms / 60000 | round) min"
+              else empty end' "$LOG"
       - name: Collect the result
         id: result
         if: ${{ !cancelled() }}
