@@ -41,6 +41,13 @@ Supported systems: `x86_64-linux`, `aarch64-linux`.
   aarch64, and pushes the bump to the default branch if both builds pass. If
   anything fails it opens an issue instead and the flake stays on the last
   working release.
+- When an update fails, `.github/workflows/autofix.yml` lets Claude Code try to
+  repair the package, once per release. The result goes through the same builds
+  and render test, and is proposed as a pull request; nothing is merged
+  automatically. It needs the secret `CLAUDE_CODE_OAUTH_TOKEN` (from
+  `claude setup-token`) or `ANTHROPIC_API_KEY`, and "Allow GitHub Actions to
+  create and approve pull requests" under Settings > Actions > General. Without a
+  secret it is skipped. To retry, run the Autofix workflow by hand with the tag.
 - To update by hand: `./scripts/update-ladybird.sh [tag] && nix build -L .#ladybird`.
 
 ### Binary cache

@@ -18,7 +18,7 @@ on:
   workflow_call:
     inputs:
       flake-artifact:
-        description: "Name of an uploaded artifact holding flake.nix and flake.lock to build instead of the checkout"
+        description: "Name of an uploaded artifact holding the flake files to build instead of the ones in the checkout"
         type: string
         required: false
         default: ""

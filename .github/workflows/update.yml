@@ -97,3 +97,16 @@ jobs:
           gh issue create --title "$title" --body "The update workflow failed: $RUN_URL
 
           Reproduce locally with \`./scripts/update-ladybird.sh ${TAG} && nix build -L .#ladybird\`."
+
+  # Let Claude Code try to repair the package. See autofix.yml for the setup.
+  autofix:
+    needs: [check, build, report-failure]
+    if: failure() && needs.check.outputs.changed == 'true' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    uses: ./.github/workflows/autofix.yml
+    with:
+      tag: ${{ needs.check.outputs.tag }}
+    secrets: inherit
