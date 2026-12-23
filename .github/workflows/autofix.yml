@@ -95,6 +95,13 @@ jobs:
         env:
           TAG: ${{ inputs.tag }}
         run: ./scripts/update-ladybird.sh "$TAG"
+      - name: Install what Claude's sandbox needs
+        # Required by CLAUDE_CODE_SUBPROCESS_ENV_SCRUB below: without these, every
+        # command Claude runs is refused. Ubuntu 24.04 also restricts user namespaces.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bubblewrap socat
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Repair the package
         id: claude
         uses: anthropics/claude-code-action@v1
@@ -108,9 +115,13 @@ jobs:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           # Read-only here. Also outlives the one-hour token of the Claude app.
           github_token: ${{ github.token }}
-          # A full build takes over an hour.
+          # A full build takes over an hour, and must not outlive the session.
           settings: |
-            {"env": {"BASH_DEFAULT_TIMEOUT_MS": "1800000", "BASH_MAX_TIMEOUT_MS": "10800000"}}
+            {"env": {
+              "BASH_DEFAULT_TIMEOUT_MS": "1800000",
+              "BASH_MAX_TIMEOUT_MS": "10800000",
+              "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"
+            }}
           claude_args: |
             --max-turns 150
             --permission-mode acceptEdits
@@ -169,13 +180,16 @@ jobs:
         id: result
         if: ${{ !cancelled() }}
         run: |
-          if git diff --quiet -- package.nix flake.nix flake.lock; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
-          [[ -s autofix-summary.md ]] || echo "Claude left no summary. See the workflow run." > autofix-summary.md
           git diff -- package.nix flake.nix flake.lock
+          if [[ ! -s autofix-summary.md ]]; then
+            if git diff --quiet -- package.nix; then
+              echo "::error::Claude stopped without a result. See the step 'Show what Claude did'."
+              echo "changed=false" >> "$GITHUB_OUTPUT"
+              exit 1
+            fi
+            echo "Claude left no summary. See the workflow run." > autofix-summary.md
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
