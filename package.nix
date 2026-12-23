@@ -149,6 +149,47 @@ let
         sha256 = lib.elemAt e 2;
       };
     }) (lib.filter (e: lib.versions.major (lib.elemAt e 1) != ffmpegMajor) entries);
+
+  # Upstream's Flatpak is built offline against plain upstream libraries too, so
+  # its manifest lists the files to put into the download cache and the patches
+  # that Ladybird needs in its dependencies.
+  flatpakSources =
+    let
+      manifest = "${src}/Meta/CMake/flatpak/org.ladybird.Ladybird.json";
+      modules = lib.optionals (lib.pathExists manifest) (lib.importJSON manifest).modules;
+    in
+    name:
+    lib.filter lib.isAttrs (
+      lib.concatMap (m: m.sources or [ ]) (
+        lib.filter (m: lib.isAttrs m && m.name or null == name) modules
+      )
+    );
+
+  # Files to download into the cache, except for those handled separately: the
+  # HSTS preload list is in nixpkgs, and the FFmpeg headers depend on its FFmpeg.
+  cachedDownloads =
+    map
+      (s: {
+        path = "${lib.removeSuffix "/" s.dest}/${s.dest-filename or (baseNameOf s.url)}";
+        file = fetchurl { inherit (s) url sha256; };
+      })
+      (
+        lib.filter (
+          s:
+          s.type or null == "file"
+          && s ? url
+          && lib.hasPrefix "Caches/" (s.dest or "")
+          && !lib.hasPrefix "Caches/HSTSPreload" s.dest
+          && !lib.hasPrefix "Caches/FFmpegHeaders" s.dest
+        ) (flatpakSources "Ladybird")
+      );
+
+  # Patches that upstream applies to a dependency.
+  flatpakPatches =
+    name:
+    map (s: "${src}/Meta/CMake/flatpak/${s.path}") (
+      lib.filter (s: s.type or null == "patch" && s ? path) (flatpakSources name)
+    );
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "ladybird";
@@ -209,7 +250,10 @@ stdenv.mkDerivation (finalAttrs: {
   ''
   + lib.concatMapStrings (h: ''
     ln -s ${h.archive} build/Caches/FFmpegHeaders/ffmpeg-${h.version}.tar.xz
-  '') ffmpegHeaderArchives;
+  '') ffmpegHeaderArchives
+  + lib.concatMapStrings (d: ''
+    install -Dm644 ${d.file} build/${d.path}
+  '') cachedDownloads;
 
   nativeBuildInputs = [
     cargo
@@ -246,7 +290,7 @@ stdenv.mkDerivation (finalAttrs: {
     libedit
     libwebp
     llvm-libc
-    (mimalloc.overrideAttrs {
+    (mimalloc.overrideAttrs (prev: {
       # Ladybird uses heap APIs removed in mimalloc 3.
       version = "2.2.7";
       src = fetchFromGitHub {
@@ -255,7 +299,9 @@ stdenv.mkDerivation (finalAttrs: {
         tag = "v2.2.7";
         hash = "sha256-z9qMOTcGkURblZChXDGfQ58hrql52lG6EE1NQmxxuj0=";
       };
-    })
+      # Newer releases call functions that upstream adds to mimalloc.
+      patches = prev.patches or [ ] ++ flatpakPatches "mimalloc";
+    }))
     openssl
     pipewire # CameraServer
     qt6Packages.qtbase
