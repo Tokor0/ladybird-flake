@@ -126,7 +126,9 @@ jobs:
               "BASH_MAX_TIMEOUT_MS": "10800000",
               "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"
             }}
+          # Without --model, a `claude setup-token` login gets a smaller default model.
           claude_args: |
+            --model best
             --max-turns 150
             --permission-mode acceptEdits
             --allowedTools "Bash,Read,Edit,Write,Glob,Grep"
