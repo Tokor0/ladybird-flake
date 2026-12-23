@@ -47,7 +47,9 @@ Supported systems: `x86_64-linux`, `aarch64-linux`.
   automatically. It needs the secret `CLAUDE_CODE_OAUTH_TOKEN` (from
   `claude setup-token`) or `ANTHROPIC_API_KEY`, and "Allow GitHub Actions to
   create and approve pull requests" under Settings > Actions > General. Without a
-  secret it is skipped. To retry, run the Autofix workflow by hand with the tag.
+  secret it is skipped. If Claude rejects the login (tokens last one year), it
+  says so on the issue and tries again once the secret is renewed. To retry
+  otherwise, run the Autofix workflow by hand with the tag.
 - To update by hand: `./scripts/update-ladybird.sh [tag] && nix build -L .#ladybird`.
 
 ### Binary cache
