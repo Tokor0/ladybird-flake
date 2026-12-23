@@ -137,7 +137,9 @@ jobs:
                 | select(.conclusion != "skipped") | "\(.id) \(.name)"' |
                 while read -r job name; do
                   file="incident/logs/$run-$(tr -cs 'A-Za-z0-9_.-' '_' <<< "$name").log"
-                  gh api "$repo/actions/jobs/$job/logs" > "$file" || echo "(log not available)" > "$file"
+                  # gh refuses to print the escape sequences that logs contain.
+                  curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/$repo/actions/jobs/$job/logs" > "$file" ||
+                    echo "(log not available)" > "$file"
                 done
             done
 
@@ -147,6 +149,13 @@ jobs:
             git diff "origin/$GITHUB_REF_NAME...origin/autofix/ladybird-$TAG" -- package.nix flake.nix > incident/autofix.patch
           fi
           wc -c incident/* incident/logs/* 2> /dev/null || true
+      - name: Install the latest Claude Code
+        # The action installs an older one, for which "best" may be an older model.
+        id: cli
+        run: |
+          npm install --global --no-fund --no-audit @anthropic-ai/claude-code@latest
+          claude --version
+          echo "path=$(command -v claude)" >> "$GITHUB_OUTPUT"
       - name: Review the incident
         id: claude
         uses: anthropics/claude-code-action@v1
@@ -154,6 +163,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          path_to_claude_code_executable: ${{ steps.cli.outputs.path }}
           github_token: ${{ github.token }}
           # No commands and nothing outside the checkout, so nothing to leak or break.
           claude_args: |

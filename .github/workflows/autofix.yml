@@ -109,6 +109,13 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends bubblewrap socat
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Install the latest Claude Code
+        # The action installs an older one, for which "best" may be an older model.
+        id: cli
+        run: |
+          npm install --global --no-fund --no-audit @anthropic-ai/claude-code@latest
+          claude --version
+          echo "path=$(command -v claude)" >> "$GITHUB_OUTPUT"
       - name: Repair the package
         id: claude
         uses: anthropics/claude-code-action@v1
@@ -120,6 +127,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          path_to_claude_code_executable: ${{ steps.cli.outputs.path }}
           # Read-only here. Also outlives the one-hour token of the Claude app.
           github_token: ${{ github.token }}
           # A full build takes over an hour, and must not outlive the session.
