@@ -76,6 +76,10 @@ jobs:
       contents: read
     outputs:
       changed: ${{ steps.result.outputs.changed }}
+      login-failed: ${{ steps.login.outputs.failed }}
+    env:
+      # Where claude-code-action saves the session.
+      LOG: /home/runner/work/_temp/claude-execution-output.json
     steps:
       - name: Free disk space
         run: |
@@ -95,7 +99,15 @@ jobs:
         env:
           TAG: ${{ inputs.tag }}
         run: ./scripts/update-ladybird.sh "$TAG"
+      - name: Install what Claude's sandbox needs
+        # Required by CLAUDE_CODE_SUBPROCESS_ENV_SCRUB below: without these, every
+        # command Claude runs is refused. Ubuntu 24.04 also restricts user namespaces.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bubblewrap socat
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Repair the package
+        id: claude
         uses: anthropics/claude-code-action@v1
         # Below the job's limit, so that a partial result still gets reported.
         timeout-minutes: 320
@@ -107,10 +119,16 @@ jobs:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           # Read-only here. Also outlives the one-hour token of the Claude app.
           github_token: ${{ github.token }}
-          # A full build takes over an hour.
+          # A full build takes over an hour, and must not outlive the session.
           settings: |
-            {"env": {"BASH_DEFAULT_TIMEOUT_MS": "1800000", "BASH_MAX_TIMEOUT_MS": "10800000"}}
+            {"env": {
+              "BASH_DEFAULT_TIMEOUT_MS": "1800000",
+              "BASH_MAX_TIMEOUT_MS": "10800000",
+              "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"
+            }}
+          # Without --model, a `claude setup-token` login gets a smaller default model.
           claude_args: |
+            --model best
             --max-turns 150
             --permission-mode acceptEdits
             --allowedTools "Bash,Read,Edit,Write,Glob,Grep"
@@ -144,17 +162,49 @@ jobs:
             Finally write `autofix-summary.md` in the repository root, for the pull request: the
             cause, the change, and exactly what you ran and whether it passed. If you could not
             fix it, say so there and explain what is left. Do not use @mentions.
+      # The action hides Claude's output. Printed here, secrets get masked.
+      - name: Show what Claude did
+        if: ${{ !cancelled() }}
+        run: |
+          [[ -f $LOG ]] || { echo "Claude did not start"; exit 0; }
+          jq -r '
+            def cut(n): if length > n then .[:n] + " [...]" else . end;
+            .[]
+            | if .type == "assistant" then
+                .message.content[]
+                | if .type == "text" then "\nCLAUDE: " + .text
+                  elif .type == "tool_use" then "\n> " + .name + " " + (.input | tostring | cut(1500))
+                  else empty end
+              elif .type == "user" then
+                .message.content | arrays | .[] | select(.type == "tool_result")
+                | "  = " + (.content | if type == "string" then . else tostring end | cut(500))
+              elif .type == "result" then
+                "\nRESULT: \(.subtype), \(.num_turns) turns, \(.duration_ms / 60000 | round) min"
+              else empty end' "$LOG"
+      # Not something Claude can fix or even report: it cannot run without a login.
+      - name: Check for a rejected login
+        id: login
+        if: ${{ !cancelled() }}
+        run: |
+          if [[ -f $LOG ]] && jq -e 'any(.[]; .error? == "authentication_failed"
+              or (.type == "result" and .is_error and (.api_error_status == 401 or .api_error_status == 403)))' "$LOG" > /dev/null; then
+            echo "::error::Claude rejected the login. Renew CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY."
+            echo "failed=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Collect the result
         id: result
         if: ${{ !cancelled() }}
         run: |
-          if git diff --quiet -- package.nix flake.nix flake.lock; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
-          [[ -s autofix-summary.md ]] || echo "Claude left no summary. See the workflow run." > autofix-summary.md
           git diff -- package.nix flake.nix flake.lock
+          if [[ ! -s autofix-summary.md ]]; then
+            if git diff --quiet -- package.nix; then
+              echo "::error::Claude stopped without a result. See the step 'Show what Claude did'."
+              echo "changed=false" >> "$GITHUB_OUTPUT"
+              exit 1
+            fi
+            echo "Claude left no summary. See the workflow run." > autofix-summary.md
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
@@ -244,7 +294,25 @@ jobs:
         if: ${{ !cancelled() && needs.gate.outputs.issue != '' }}
         env:
           URL: ${{ steps.pr.outputs.url }}
+          LOGIN_FAILED: ${{ needs.fix.outputs.login-failed }}
         run: |
+          # Does not count as the one try for this release, so the daily update tries
+          # again once the login works. Ask only once per issue.
+          if [[ $LOGIN_FAILED == true ]]; then
+            marker="<!-- autofix-login -->"
+            asked=$(gh issue view "$ISSUE" --json comments --jq "[.comments[] | select(.body | contains(\"$marker\"))] | length")
+            [[ $asked == 0 ]] || exit 0
+            {
+              echo "$marker"
+              echo "@$GITHUB_REPOSITORY_OWNER Autofix needs you: Claude rejected the login, so the token has probably expired or been revoked."
+              echo
+              echo "1. Run \`claude setup-token\` (tokens last one year)."
+              echo "2. Save the result as the repository secret \`CLAUDE_CODE_OAUTH_TOKEN\`. If you use \`ANTHROPIC_API_KEY\` instead, replace that key."
+              echo
+              echo "The next daily update then tries again by itself. Failed run: $RUN_URL"
+            } | gh issue comment "$ISSUE" --body-file -
+            exit 0
+          fi
           {
             echo "<!-- autofix -->"
             if [[ -z $URL ]]; then
