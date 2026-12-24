@@ -150,47 +150,46 @@ let
       };
     }) (lib.filter (e: lib.versions.major (lib.elemAt e 1) != ffmpegMajor) entries);
 
-  # Since 2026.52.0 Ladybird calls mi_thread_reseed_heaps(), which upstream adds
-  # to mimalloc with a patch (its Flatpak build applies it too). Copied out of
-  # the source tree, so that mimalloc only rebuilds when the patch changes.
-  mimallocReseedPatch =
+  # Upstream's Flatpak is also built offline and against upstream libraries, so
+  # its manifest lists the files that the build otherwise downloads, and the
+  # patches that Ladybird needs in its dependencies.
+  flatpakSources =
     let
-      path = "${src}/Meta/CMake/vcpkg/overlay-ports/mimalloc/reseed-heaps.diff";
+      manifest = lib.importJSON "${src}/Meta/CMake/flatpak/org.ladybird.Ladybird.json";
     in
-    lib.optional (builtins.pathExists path) (
-      builtins.toFile "mimalloc-reseed-heaps.diff" (builtins.readFile path)
+    module:
+    lib.concatMap (m: lib.filter lib.isAttrs (m.sources or [ ])) (
+      lib.filter (m: lib.isAttrs m && m.name == module) manifest.modules
     );
 
-  # Since 2026.52.0 Ladybird bundles Noto's color emoji font, which upstream
-  # downloads at configure time from the revision and with the SHA-256s that
-  # noto_emoji.cmake pins. Older releases do not have the file.
-  notoEmoji =
-    let
-      cmakePath = "${src}/Meta/CMake/noto_emoji.cmake";
-      cmakeFile = builtins.readFile cmakePath;
-      revision = builtins.match ".*set\\(noto_emoji_revision \"([0-9a-f]+)\"\\).*" cmakeFile;
-      baseUrl = builtins.match ".*set\\(noto_emoji_url \"([^\"]+)\"\\).*" cmakeFile;
-      entries = lib.filter lib.isList (
-        builtins.split "download_file\\(\"[$][{]noto_emoji_url[}]/([^\"]+)\" \"[^\"]*\" SHA256 \"([0-9a-f]{64})\"\\)" cmakeFile
+  # Files for the download cache. Two are handled separately: the HSTS preload
+  # list comes from nixpkgs, and which FFmpeg headers are needed depends on the
+  # FFmpeg in nixpkgs.
+  cachedDownloads =
+    map
+      (s: {
+        dir = lib.removeSuffix "/" s.dest;
+        name = s.dest-filename or (baseNameOf s.url);
+        file = fetchurl { inherit (s) url sha256; };
+      })
+      (
+        lib.filter (
+          s:
+          s.type == "file"
+          && lib.hasPrefix "Caches/" (s.dest or "")
+          && !lib.hasPrefix "Caches/HSTSPreload" s.dest
+          && !lib.hasPrefix "Caches/FFmpegHeaders" s.dest
+        ) (flatpakSources "Ladybird")
       );
-    in
-    lib.optionalAttrs (builtins.pathExists cmakePath) (
-      assert lib.assertMsg (
-        revision != null && baseUrl != null && entries != [ ]
-      ) "ladybird: could not parse noto_emoji.cmake";
-      {
-        revision = lib.head revision;
-        files = map (e: {
-          name = lib.elemAt e 0;
-          file = fetchurl {
-            url = "${
-              lib.replaceStrings [ "\${noto_emoji_revision}" ] [ (lib.head revision) ] (lib.head baseUrl)
-            }/${lib.elemAt e 0}";
-            sha256 = lib.elemAt e 1;
-          };
-        }) entries;
-      }
-    );
+
+  # Copied out of the source tree, so that mimalloc only rebuilds when a patch
+  # changes, not with every release.
+  mimallocPatches = map (
+    s:
+    builtins.toFile "mimalloc-${baseNameOf s.path}" (
+      builtins.readFile "${src}/Meta/CMake/flatpak/${s.path}"
+    )
+  ) (lib.filter (s: s.type == "patch") (flatpakSources "mimalloc"));
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "ladybird";
@@ -252,14 +251,12 @@ stdenv.mkDerivation (finalAttrs: {
   + lib.concatMapStrings (h: ''
     ln -s ${h.archive} build/Caches/FFmpegHeaders/ffmpeg-${h.version}.tar.xz
   '') ffmpegHeaderArchives
-  + lib.optionalString (notoEmoji != { }) (
-    ''
-      mkdir -p build/Caches/NotoEmoji/${notoEmoji.revision}
-    ''
-    + lib.concatMapStrings (f: ''
-      ln -s ${f.file} build/Caches/NotoEmoji/${notoEmoji.revision}/${f.name}
-    '') notoEmoji.files
-  );
+  + lib.concatMapStrings (dir: ''
+    mkdir -p build/${dir}
+  '') (lib.unique (map (d: d.dir) cachedDownloads))
+  + lib.concatMapStrings (d: ''
+    ln -s ${d.file} build/${d.dir}/${d.name}
+  '') cachedDownloads;
 
   nativeBuildInputs = [
     cargo
@@ -305,7 +302,7 @@ stdenv.mkDerivation (finalAttrs: {
         tag = "v2.2.7";
         hash = "sha256-z9qMOTcGkURblZChXDGfQ58hrql52lG6EE1NQmxxuj0=";
       };
-      patches = (prev.patches or [ ]) ++ mimallocReseedPatch;
+      patches = (prev.patches or [ ]) ++ mimallocPatches;
     }))
     openssl
     pipewire # CameraServer
