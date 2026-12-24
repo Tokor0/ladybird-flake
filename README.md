@@ -50,6 +50,12 @@ Supported systems: `x86_64-linux`, `aarch64-linux`.
   secret it is skipped. If Claude rejects the login (tokens last one year), it
   says so on the issue and tries again once the secret is renewed. To retry
   otherwise, run the Autofix workflow by hand with the tag.
+- When such a failure needed a person, `.github/workflows/improve.yml` lets
+  Claude Code review it, once if Autofix breaks down and once when the issue is
+  closed. It comments on the issue: either with a pull request for one change to
+  `.github/autofix/` (Autofix's instructions, lessons and scripts) or `scripts/`,
+  with a patch if a workflow file has to change, or with the reason why a person
+  was needed anyway. To review an issue again, run the Improve workflow by hand.
 - To update by hand: `./scripts/update-ladybird.sh [tag] && nix build -L .#ladybird`.
 
 ### Binary cache

@@ -1,0 +1,287 @@
+name: Improve
+
+# After an automatic update needed a person, lets Claude Code propose one change
+# to the automation, or conclude that a person was needed anyway.
+#
+#   gate    decides whether to run: only issues opened by update.yml that Autofix
+#           did not solve alone; once when Autofix fails, once when the issue closes
+#   review  Claude reads what happened and edits the checkout; no commands, read-only token
+#   publish comments on the issue and opens a pull request, if any; never merges
+#
+# Claude's instructions are in .github/autofix/improve.md. The setup is the same
+# as for autofix.yml. The token cannot push changes to workflow files, so those
+# are posted as a patch.
+
+on:
+  issues:
+    types: [closed]
+  workflow_call:
+    inputs:
+      issue:
+        description: "Issue about the failed update that Autofix could not handle"
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Number of the issue about the failed update"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    # Anyone can open and close issues in a public repository.
+    if: github.event_name != 'issues' || github.event.issue.user.login == 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+      issue: ${{ steps.gate.outputs.issue }}
+      tag: ${{ steps.gate.outputs.tag }}
+      stage: ${{ steps.gate.outputs.stage }}
+    steps:
+      - name: Decide whether to run
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ inputs.issue || github.event.issue.number }}
+          MANUAL: ${{ github.workflow == 'Improve' && github.event_name == 'workflow_dispatch' }}
+          HAS_CREDENTIAL: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' || secrets.ANTHROPIC_API_KEY != '' }}
+        run: |
+          skip() { echo "::notice::Improve skipped: $1"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          repo=repos/$GITHUB_REPOSITORY
+
+          [[ $ISSUE =~ ^[0-9]+$ ]] || { echo "unexpected issue number" >&2; exit 1; }
+          [[ $HAS_CREDENTIAL == true ]] || skip "no CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY secret"
+
+          issue=$(gh api "$repo/issues/$ISSUE")
+          [[ $(jq -r .user.login <<< "$issue") == "github-actions[bot]" ]] || skip "#$ISSUE was not opened by the update workflow"
+          title=$(jq -r .title <<< "$issue")
+          [[ $title =~ ^Automatic\ update\ to\ Ladybird\ ([0-9]+\.[0-9]+\.[0-9]+)\ failed$ ]] || skip "#$ISSUE is not about a failed update"
+          tag=${BASH_REMATCH[1]}
+          [[ $(jq -r .state_reason <<< "$issue") != not_planned ]] || skip "#$ISSUE was closed as not planned"
+          stage=failed
+          [[ $(jq -r .state <<< "$issue") == open ]] || stage=closed
+
+          if [[ $MANUAL != true ]]; then
+            done=$(gh api "$repo/issues/$ISSUE/comments?per_page=100" |
+              jq --arg m "<!-- improve:$stage -->" '[.[] | select(.user.login == "github-actions[bot]" and (.body | contains($m)))] | length')
+            [[ $done == 0 ]] || skip "already reviewed #$ISSUE"
+
+            # Merged without anyone else's commits: Autofix solved it alone.
+            pr=$(gh api "$repo/pulls?state=closed&per_page=100&head=$GITHUB_REPOSITORY_OWNER:autofix/ladybird-$tag" |
+              jq -r 'map(select(.merged_at != null)) | .[0].number // empty')
+            if [[ -n $pr ]]; then
+              others=$(gh api "$repo/pulls/$pr/commits?per_page=100" |
+                jq '[.[] | select(.author.login != "github-actions[bot]")] | length')
+              [[ $others != 0 ]] || skip "Autofix solved #$ISSUE alone"
+            fi
+          fi
+          {
+            echo "issue=$ISSUE"
+            echo "tag=$tag"
+            echo "stage=$stage"
+            echo "run=true"
+          } >> "$GITHUB_OUTPUT"
+
+  review:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: read
+      actions: read
+    outputs:
+      login-failed: ${{ steps.login.outputs.failed }}
+    env:
+      # Where claude-code-action saves the session.
+      LOG: /home/runner/work/_temp/claude-execution-output.json
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set the helper scripts aside
+        # Claude may edit the ones in the checkout, and must not get to run them here.
+        run: cp .github/autofix/{show-session,login-rejected}.sh "$RUNNER_TEMP"
+      - name: Collect what happened
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ needs.gate.outputs.issue }}
+          TAG: ${{ needs.gate.outputs.tag }}
+          STAGE: ${{ needs.gate.outputs.stage }}
+        run: |
+          repo=repos/$GITHUB_REPOSITORY
+          mkdir -p incident/logs
+          gh api "$repo/issues/$ISSUE" > "$RUNNER_TEMP/issue.json"
+          # Only people with a say in this repository, and its workflows.
+          gh api "$repo/issues/$ISSUE/comments?per_page=100" |
+            jq '[.[] | select(.user.login == "github-actions[bot]" or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")))]' \
+              > "$RUNNER_TEMP/comments.json"
+          {
+            jq -r --arg s "$STAGE" '"# \(.title)\n\nstage: \($s)\nopened: \(.created_at)\nclosed: \(.closed_at)\n\n\(.body)"' "$RUNNER_TEMP/issue.json"
+            jq -r '.[] | "\n## \(.user.login), \(.created_at)\n\n\(.body)"' "$RUNNER_TEMP/comments.json"
+          } > incident/issue.md
+
+          grep -oE "$GITHUB_REPOSITORY/actions/runs/[0-9]+" incident/issue.md | grep -oE '[0-9]+$' | sort -u | tail -n 8 |
+            while read -r run; do
+              gh api "$repo/actions/runs/$run/jobs?per_page=100" --jq '.jobs[]
+                | select(.conclusion == "failure" or (.name | test("(^|/ )(fix|propose)$")))
+                | select(.conclusion != "skipped") | "\(.id) \(.name)"' |
+                while read -r job name; do
+                  file="incident/logs/$run-$(tr -cs 'A-Za-z0-9_.-' '_' <<< "$name").log"
+                  # gh refuses to print the escape sequences that logs contain.
+                  curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/$repo/actions/jobs/$job/logs" > "$file" ||
+                    echo "(log not available)" > "$file"
+                done
+            done
+
+          git log -p --reverse --since="$(jq -r .created_at "$RUNNER_TEMP/issue.json")" \
+            -- package.nix flake.nix .github scripts README.md > incident/changes.patch
+          if git rev-parse -q --verify "origin/autofix/ladybird-$TAG" > /dev/null; then
+            git diff "origin/$GITHUB_REF_NAME...origin/autofix/ladybird-$TAG" -- package.nix flake.nix > incident/autofix.patch
+          fi
+          wc -c incident/* incident/logs/* 2> /dev/null || true
+      - name: Install the latest Claude Code
+        # The action installs an older one, for which "best" may be an older model.
+        id: cli
+        run: |
+          npm install --global --no-fund --no-audit @anthropic-ai/claude-code@latest
+          claude --version
+          echo "path=$(command -v claude)" >> "$GITHUB_OUTPUT"
+      - name: Review the incident
+        id: claude
+        uses: anthropics/claude-code-action@v1
+        timeout-minutes: 35
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          path_to_claude_code_executable: ${{ steps.cli.outputs.path }}
+          github_token: ${{ github.token }}
+          # No commands and nothing outside the checkout, so nothing to leak or break.
+          claude_args: |
+            --model best
+            --max-turns 80
+            --permission-mode acceptEdits
+            --allowedTools "Read(./**),Edit(./**),Write(./**),Glob,Grep"
+            --disallowedTools "Bash,WebFetch,WebSearch,Edit(./.git/**)"
+          prompt: |
+            Read `.github/autofix/improve.md` and follow it.
+      - name: Show what Claude did
+        if: ${{ !cancelled() }}
+        run: bash "$RUNNER_TEMP/show-session.sh" "$LOG"
+      - name: Check for a rejected login
+        id: login
+        if: ${{ !cancelled() }}
+        run: |
+          if "$RUNNER_TEMP/login-rejected.sh" "$LOG"; then
+            echo "::error::Claude rejected the login. Renew CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY."
+            echo "failed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Collect the result
+        run: |
+          out=$RUNNER_TEMP/improve
+          mkdir "$out"
+          cat improve-result.md
+          verdict=$(head -n 1 improve-result.md)
+          [[ $verdict == "VERDICT: human" || $verdict == "VERDICT: improve" ]] || { echo "::error::no verdict"; exit 1; }
+          cp improve-result.md "$out/result.md"
+          touch "$out/proposal.patch" "$out/workflows.patch"
+          if [[ $verdict == "VERDICT: improve" ]]; then
+            git add -N .github scripts
+            git diff --binary -- .github/autofix scripts > "$out/proposal.patch"
+            git diff -- .github/workflows > "$out/workflows.patch"
+          fi
+          cat "$out"/*.patch
+      - uses: actions/upload-artifact@v4
+        with:
+          name: improve
+          path: ${{ runner.temp }}/improve
+
+  publish:
+    needs: [gate, review]
+    if: ${{ !cancelled() && needs.gate.outputs.run == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BASE: ${{ github.ref_name }}
+      ISSUE: ${{ needs.gate.outputs.issue }}
+      STAGE: ${{ needs.gate.outputs.stage }}
+      REVIEW: ${{ needs.review.result }}
+      LOGIN_FAILED: ${{ needs.review.outputs.login-failed }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        if: needs.review.result == 'success'
+        with:
+          name: improve
+          path: ${{ runner.temp }}/improve
+      - name: Publish the result
+        run: |
+          out=$RUNNER_TEMP/improve
+          comment=$RUNNER_TEMP/comment.md
+          # Without the marker, a failed review can be repeated.
+          if [[ $REVIEW != success ]]; then
+            if [[ $LOGIN_FAILED == true ]]; then
+              echo "@$GITHUB_REPOSITORY_OWNER Claude rejected the login, so this was not reviewed for CI improvements. Run \`claude setup-token\` and save the result as the secret \`CLAUDE_CODE_OAUTH_TOKEN\`: $RUN_URL" |
+                gh issue comment "$ISSUE" --body-file -
+            fi
+            exit 0
+          fi
+
+          sed 1d "$out/result.md" | head -c 20000 > "$RUNNER_TEMP/reason.md"
+          url=
+          if [[ -s $out/proposal.patch ]]; then
+            branch=autofix/improve-$ISSUE-$STAGE
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git switch -c "$branch"
+            git apply --index --include='.github/autofix/*' --include='scripts/*' "$out/proposal.patch"
+            git commit -m "ci: improve the automation after #$ISSUE"
+            git push --force origin "$branch"
+            {
+              echo "Proposed after #$ISSUE needed a person."
+              echo
+              cat "$RUNNER_TEMP/reason.md"
+              printf '\n---\n\nWritten by Claude Code in the Improve workflow, and not tested. Review before merging: %s\n' "$RUN_URL"
+            } > "$RUNNER_TEMP/body.md"
+            if ! url=$(gh pr create --base "$BASE" --head "$branch" \
+              --title "ci: improve the automation after #$ISSUE" --body-file "$RUNNER_TEMP/body.md"); then
+              echo "::warning::Could not open a pull request. Is it allowed under Settings > Actions > General?"
+              url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$BASE...$branch
+            fi
+          fi
+
+          {
+            echo "<!-- improve:$STAGE -->"
+            if [[ -n $url ]]; then
+              echo "Claude Code proposes a CI improvement: $url"
+            elif [[ -s $out/workflows.patch ]]; then
+              echo "Claude Code proposes a change to the workflows."
+            else
+              echo "Claude Code proposes no CI improvement."
+            fi
+            echo
+            cat "$RUNNER_TEMP/reason.md"
+            if [[ -s $out/workflows.patch ]]; then
+              # shellcheck disable=SC2016
+              printf '\nWorkflow files can only be changed by a person. To accept this, save it and run `git apply`:\n\n````diff\n'
+              head -c 30000 "$out/workflows.patch"
+              printf '\n````\n'
+            fi
+            printf '\nReview: %s\n' "$RUN_URL"
+          } > "$comment"
+          gh issue comment "$ISSUE" --body-file "$comment"

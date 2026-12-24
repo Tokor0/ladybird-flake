@@ -103,6 +103,7 @@ jobs:
     needs: [check, build, report-failure]
     if: failure() && needs.check.outputs.changed == 'true' && github.ref == 'refs/heads/main'
     permissions:
+      actions: read
       contents: write
       issues: write
       pull-requests: write
