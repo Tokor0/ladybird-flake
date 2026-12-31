@@ -40,7 +40,8 @@
   mimalloc,
   openssl,
   perl,
-  pipewire, # CameraServer
+  libxscrnsaver, # idle time on X11
+  pipewire, # CameraServer, ScreenCaptureServer
   python3,
   qt6Packages,
   woff2,
@@ -133,7 +134,8 @@ let
 
   # Ladybird's Vulkan video decoder also compiles against the headers of the
   # FFmpeg major versions it is not built against. Upstream lists the release
-  # archives with their SHA-256 in system_ffmpeg_headers.cmake.
+  # archives with their SHA-256 in system_ffmpeg_headers.cmake, which also has
+  # the download URL and the name in the cache, as templates for a version.
   ffmpegHeaderArchives =
     let
       cmakeFile = builtins.readFile "${src}/Meta/CMake/system_ffmpeg_headers.cmake";
@@ -141,11 +143,21 @@ let
         builtins.split "\"([0-9]+)\\|([0-9.]+)\\|([0-9a-f]{64})\"" cmakeFile
       );
       ffmpegMajor = lib.versions.major ffmpeg.version;
+      template =
+        what: regex: version:
+        let
+          m = builtins.match ".*${regex}.*" cmakeFile;
+        in
+        assert lib.assertMsg (m != null) "ladybird: no ${what} in system_ffmpeg_headers.cmake";
+        lib.replaceStrings [ "\${version}" ] [ version ] (lib.head m);
+      archiveUrl = template "download URL" "download_file\\(\"([^\"]+)\"";
+      archiveName = template "archive name" "[{]SYSTEM_FFMPEG_HEADERS_CACHE_PATH[}]/([^\"/]+)\"";
     in
-    map (e: {
-      version = lib.elemAt e 1;
+    map (e: rec {
+      name = archiveName (lib.elemAt e 1);
       archive = fetchurl {
-        url = "https://ffmpeg.org/releases/ffmpeg-${lib.elemAt e 1}.tar.xz";
+        inherit name;
+        url = archiveUrl (lib.elemAt e 1);
         sha256 = lib.elemAt e 2;
       };
     }) (lib.filter (e: lib.versions.major (lib.elemAt e 1) != ffmpegMajor) entries);
@@ -230,6 +242,19 @@ stdenv.mkDerivation (finalAttrs: {
         --replace-fail 'dlopen("libva.so.2"' 'dlopen("${lib.getLib libva}/lib/libva.so.2"'
     fi
 
+    # Same for PipeWire, used for screen capture. Releases before 2026.53.1 have
+    # no ScreenCaptureServer.
+    if [ -e Services/ScreenCaptureServer/Rust/src/pipewire/library.rs ]; then
+      substituteInPlace Services/ScreenCaptureServer/Rust/src/pipewire/library.rs \
+        --replace-fail 'c"libpipewire-0.3.so.0"' 'c"${lib.getLib pipewire}/lib/libpipewire-0.3.so.0"'
+    fi
+
+    # Cargo runs a script from here as its rustc. Releases before 2026.53.1 do
+    # not have it.
+    if [ -e Meta/CargoReplay ]; then
+      patchShebangs Meta/CargoReplay
+    fi
+
     # Accept whichever ICU 78.x nixpkgs ships.
     perl -0pi -e \
       's/find_package\(ICU 78\.[0-9]+ EXACT REQUIRED COMPONENTS data i18n uc\)/find_package(ICU ${icu78.version} EXACT REQUIRED COMPONENTS data i18n uc)/ or die "ICU dependency not found\n"' \
@@ -249,7 +274,7 @@ stdenv.mkDerivation (finalAttrs: {
       build/Caches/HSTSPreload/
   ''
   + lib.concatMapStrings (h: ''
-    ln -s ${h.archive} build/Caches/FFmpegHeaders/ffmpeg-${h.version}.tar.xz
+    ln -s ${h.archive} build/Caches/FFmpegHeaders/${h.name}
   '') ffmpegHeaderArchives
   + lib.concatMapStrings (dir: ''
     mkdir -p build/${dir}
@@ -293,19 +318,9 @@ stdenv.mkDerivation (finalAttrs: {
     libedit
     libwebp
     llvm-libc
-    (mimalloc.overrideAttrs (prev: {
-      # Ladybird uses heap APIs removed in mimalloc 3.
-      version = "2.2.7";
-      src = fetchFromGitHub {
-        owner = "microsoft";
-        repo = "mimalloc";
-        tag = "v2.2.7";
-        hash = "sha256-z9qMOTcGkURblZChXDGfQ58hrql52lG6EE1NQmxxuj0=";
-      };
-      patches = (prev.patches or [ ]) ++ mimallocPatches;
-    }))
     openssl
-    pipewire # CameraServer
+    libxscrnsaver # idle time on X11
+    pipewire # CameraServer, ScreenCaptureServer
     qt6Packages.qtbase
     qt6Packages.qtpositioning
     qt6Packages.qtwayland
@@ -328,6 +343,20 @@ stdenv.mkDerivation (finalAttrs: {
     vulkan-headers
     vulkan-loader
     vulkan-memory-allocator
+  ]
+  # Releases since 2026.53.1 have their own allocator instead.
+  ++ lib.optionals (lib.any (o: o.name == "mimalloc") vcpkgJson.overrides) [
+    (mimalloc.overrideAttrs (prev: {
+      # Ladybird uses heap APIs removed in mimalloc 3.
+      version = "2.2.7";
+      src = fetchFromGitHub {
+        owner = "microsoft";
+        repo = "mimalloc";
+        tag = "v2.2.7";
+        hash = "sha256-z9qMOTcGkURblZChXDGfQ58hrql52lG6EE1NQmxxuj0=";
+      };
+      patches = (prev.patches or [ ]) ++ mimallocPatches;
+    }))
   ];
 
   cmakeFlags = [
